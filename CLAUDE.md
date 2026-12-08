@@ -44,7 +44,7 @@ docker compose run api /bin/bash # shell inside the container
 ./deploy.sh                      # uses Dockerfile (NOT Dockerfile_aws); see "Gotchas"
 ```
 
-There is no test runner, linter, or formatter wired up. The `test/` directory only contains sample input (`test/maps`), not executable tests. CI (`.github/workflows/docker-image.yml`) only builds the Docker image, pushes to Docker Hub (`ollebo/api`), templates `chart/` into the `Ollebo/manifests` repo, and notifies Slack — no test or lint step runs.
+There is no test runner, linter, or formatter wired up. The `test/` directory only contains sample input (`test/maps`), not executable tests. CI (`.github/workflows/docker-image.yml`) only builds the Docker image, pushes to GitHub Container Registry (`ghcr.io/ollebo/api`, never Docker Hub), and on pushes to main templates `chart/` into the `Ollebo/manifests` repo, and notifies Slack — no test or lint step runs.
 
 ## Architecture
 
