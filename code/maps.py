@@ -71,6 +71,35 @@ def mapsSearch(payload, groups=None):
 
 
 
+def _run_v2(parse, run, payload, groups):
+    """-> (body, status). Bad input is a real 400; DB errors a 500 without detail."""
+    import search_v2
+    try:
+        q = parse(payload)
+    except search_v2.SearchError as e:
+        map_metrics.MAP_SEARCHES.labels("error").inc()
+        return {"error": "bad_request", "detail": str(e)}, 400
+    try:
+        result = run(q, groups=groups)
+    except Exception:
+        map_metrics.MAP_SEARCHES.labels("error").inc()
+        return {"error": "search_failed"}, 500
+    map_metrics.MAP_SEARCHES.labels("ok").inc()
+    return result, 200
+
+
+def mapsSearchV2(payload, groups=None):
+    import search_v2
+    from db.postgis import searchMapsV2
+    return _run_v2(search_v2.parse_search, searchMapsV2, payload, groups)
+
+
+def mapsSeriesV2(payload, groups=None):
+    import search_v2
+    from db.postgis import searchSeriesV2
+    return _run_v2(search_v2.parse_series, searchSeriesV2, payload, groups)
+
+
 def maps(payload, request, groups=None):
     print(request.method)
 

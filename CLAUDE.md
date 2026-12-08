@@ -52,7 +52,8 @@ There is no test runner, linter, or formatter wired up. The `test/` directory on
 `code/start.py` is the Flask app and only has five routes:
 
 - `PUT/POST/GET /maps/` → `maps.maps(payload, request)` (create / update / list-or-geo-search)
-- `POST /search/` → `maps.mapsSearch(payload)` (Postgres ILIKE / tag filter)
+- `POST /search/` → `maps.mapsSearch(payload)` (Postgres ILIKE / tag filter). Legacy: keep its request/response shape (bare array, `{error}` with 200) stable.
+- `POST /search/v2` and `POST /search/v2/series` → `maps.mapsSearchV2/mapsSeriesV2` (scope mine/public/all, bbox/near, ISO date-times, paging, same-area time series). Parsing and SQL building live in `code/search_v2.py` (pure, testable); auth in `code/search_auth.py` (Keycloak JWT **or** per-space API key via `X-Api-Key`/`Bearer <key>`; the admin `API_KEY` is not accepted). Needs dw migration 033 (`footprint`, `captured_at`). Tests: `python3 test/test_search_v2.py`.
 - `GET/POST/PUT /missions/` and `/mission/<id>` → `missions.py`
 - `PUT /event/<mission_id>` → `event.event(...)` which calls `addEvent` (Postgres `mission_data`) and publishes to NATS `events`
 

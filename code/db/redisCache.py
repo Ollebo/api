@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import redis
@@ -22,6 +23,9 @@ _MISSION_MISS_TTL = 60
 _SPACE_KEY_PREFIX = "space_key:"
 _SPACE_KEY_TTL = 300
 _SPACE_KEY_MISS_TTL = 60
+# key -> space_id, for API-token auth on search. The cache key is a SHA-256 of
+# the token so the secret itself is never a Redis key.
+_SPACE_BY_KEY_PREFIX = "space_by_key:"
 
 try:
     client = redis.Redis(
@@ -121,5 +125,27 @@ def setCachedSpaceKey(space_id, key):
     try:
         ttl = _SPACE_KEY_TTL if key else _SPACE_KEY_MISS_TTL
         client.set(_SPACE_KEY_PREFIX + str(space_id), key or "", ex=ttl)
+    except Exception as e:
+        print("Redis SET failed: {}".format(e))
+
+
+def getCachedSpaceByKey(key):
+    """space_id for an API key; "" is a cached miss; None means not cached."""
+    if client is None:
+        return None
+    try:
+        v = client.get(_SPACE_BY_KEY_PREFIX + hashlib.sha256(key.encode()).hexdigest())
+    except Exception as e:
+        print("Redis GET failed: {}".format(e))
+        return None
+    return v
+
+
+def setCachedSpaceByKey(key, space_id):
+    if client is None:
+        return
+    try:
+        ttl = _SPACE_KEY_TTL if space_id else _SPACE_KEY_MISS_TTL
+        client.set(_SPACE_BY_KEY_PREFIX + hashlib.sha256(key.encode()).hexdigest(), space_id or "", ex=ttl)
     except Exception as e:
         print("Redis SET failed: {}".format(e))

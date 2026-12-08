@@ -113,6 +113,34 @@ OPENAPI_SPEC = {
                 },
             }
         },
+        "/search/v2": {
+            "post": {
+                "tags": ["search"],
+                "summary": "Search maps (v2): scope, area, date-times, paging",
+                "description": "Additive successor to `POST /search/` (which is unchanged). Returns an envelope `{items, total, next}`. `scope`: `mine` (spaces the caller belongs to), `public`, or `all`. `from`/`to` accept an ISO date (a calendar day in Europe/Stockholm, `to` inclusive), an ISO date-time with offset/`Z` (an exact instant) or a date-time without offset (Europe/Stockholm wall clock). `time_field` picks `captured` (when the images were taken, default) or `created`. Same visibility rules as `/search/`: anonymous callers see only public maps (coarse public tiles); a Keycloak JWT unlocks the spaces in its `groups` claim; a per-space API key unlocks that one space. Bad input returns 400.",
+                "security": [{"BearerAuth": []}, {"ApiKeyAuth": []}, {}],
+                "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SearchQueryV2"}}}},
+                "responses": {
+                    "200": {"description": "`{items: [...], total: int, next: int|null}`"},
+                    "400": {"description": "Invalid parameter."},
+                    "401": {"description": "Credential provided but invalid (bad JWT, unknown API key)."},
+                },
+            }
+        },
+        "/search/v2/series": {
+            "post": {
+                "tags": ["search"],
+                "summary": "Maps covering the same area over time",
+                "description": "Given `mapid` (or `bbox`/`near`), returns maps whose footprint overlaps the anchor by at least `min_overlap` (default 0.5, same material type), oldest first, plus `buckets` of per-day counts (Europe/Stockholm days) for a timeline. Same auth and visibility as `/search/v2`.",
+                "security": [{"BearerAuth": []}, {"ApiKeyAuth": []}, {}],
+                "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SeriesQuery"}}}},
+                "responses": {
+                    "200": {"description": "`{items: [...], buckets: [{day, count}], total, anchor}`"},
+                    "400": {"description": "Invalid parameter."},
+                    "401": {"description": "Credential provided but invalid."},
+                },
+            }
+        },
         "/missions/": {
             "get": {
                 "tags": ["missions"],
@@ -295,7 +323,7 @@ OPENAPI_SPEC = {
                 "type": "apiKey",
                 "in": "header",
                 "name": "X-Api-Key",
-                "description": "Per-space API key from `space.key`. On PUT, must match the key of the space named in the request body. On POST, must match the key of the space that owns the target `mapid`. The server's `API_KEY` env var, when set, is accepted as an admin override.",
+                "description": "Per-space API key from `space.key`. On `POST /search/v2*` it grants read access to that space (plus public maps); the admin override is not accepted there. On PUT, must match the key of the space named in the request body. On POST, must match the key of the space that owns the target `mapid`. The server's `API_KEY` env var, when set, is accepted as an admin override.",
             },
             "BearerAuth": {
                 "type": "http",
@@ -374,6 +402,40 @@ OPENAPI_SPEC = {
                     "tags": {"type": "string", "example": "alpha"},
                     "fromdate": {"type": "string", "format": "date-time"},
                     "todate": {"type": "string", "format": "date-time"},
+                },
+            },
+            "SearchQueryV2": {
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string", "description": "Matches name or tags (substring, case-insensitive)."},
+                    "name": {"type": "string"},
+                    "tags": {"type": "string"},
+                    "scope": {"type": "string", "enum": ["all", "mine", "public"], "default": "all"},
+                    "from": {"type": "string", "example": "2026-12-01 or 2026-12-01T06:30:00+01:00"},
+                    "to": {"type": "string", "example": "2026-12-08"},
+                    "time_field": {"type": "string", "enum": ["captured", "created"], "default": "captured"},
+                    "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "[west, south, east, north] WGS84"},
+                    "near": {"type": "object", "properties": {"lon": {"type": "number"}, "lat": {"type": "number"}, "radius_m": {"type": "number"}}},
+                    "material_type": {"type": "string", "example": "orthophoto"},
+                    "min_quality": {"type": "integer", "minimum": 0, "maximum": 100},
+                    "order": {"type": "string", "enum": ["captured_desc", "captured_asc", "relevance", "quality"], "default": "captured_desc"},
+                    "limit": {"type": "integer", "default": 100, "maximum": 500},
+                    "offset": {"type": "integer", "default": 0},
+                },
+            },
+            "SeriesQuery": {
+                "type": "object",
+                "properties": {
+                    "mapid": {"type": "string", "format": "uuid"},
+                    "bbox": {"type": "array", "items": {"type": "number"}},
+                    "near": {"type": "object"},
+                    "min_overlap": {"type": "number", "default": 0.5},
+                    "same_material": {"type": "boolean", "default": True},
+                    "scope": {"type": "string", "enum": ["all", "mine", "public"], "default": "all"},
+                    "from": {"type": "string"},
+                    "to": {"type": "string"},
+                    "time_field": {"type": "string", "enum": ["captured", "created"]},
+                    "limit": {"type": "integer", "default": 500},
                 },
             },
             "Event": {

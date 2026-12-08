@@ -9,6 +9,8 @@ from functools import wraps
 from psycopg2 import extensions
 from psycopg2.extras import RealDictCursor
 
+import search_v2
+
 
 # gunicorn runs one worker with 16 threads (code/start.sh) and this module used
 # to hand all of them the same module-level connection. psycopg2 serializes
@@ -574,6 +576,8 @@ def updateMapDataDb(jsonData, db="maps"):
         rowcount = cur.rowcount
         if rowcount and action != "makingMap":
             _apply_publish_outcome(cur, jsonData, render_failed=(status == "failed"))
+        if rowcount and mapData:
+            _apply_search_columns(cur, mapid, mapData)
     except Exception as e:
         conn.rollback()
         print("ERROR updateMapDataDb failed: mapid={} action={} status={} err={}".format(mapid, action, status, e))
@@ -583,6 +587,42 @@ def updateMapDataDb(jsonData, db="maps"):
         print("ERROR updateMapDataDb no row matched: mapid={} action={}".format(mapid, action))
         return {"error": "unknown mapid", "mapid": mapid}
     return {"data": "saved", "mapid": mapid}
+
+
+def _apply_search_columns(cur, mapid, mapData):
+    """Fill maps.footprint / captured_at for search v2 (dw migration 033).
+
+    Best effort: connections here are autocommit (see the pool), so the main
+    update is already durable. If the columns do not exist yet (api rolled out
+    before the migration) or the geometry is bad, log and carry on.
+    """
+    footprint = search_v2.footprint_geojson(mapData)
+    day = search_v2.capture_date(mapData)
+    try:
+        if footprint:
+            cur.execute(
+                "UPDATE maps SET footprint = ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326)::geography "
+                "WHERE mapid = %s::uuid",
+                (json.dumps(footprint), mapid),
+            )
+        # Never overwrite a capture time dw already set from the drone site.
+        if day:
+            cur.execute(
+                "UPDATE maps SET captured_at = ((%s::date)::timestamp + interval '12 hours') AT TIME ZONE 'UTC', "
+                "captured_source = 'capture_date' WHERE mapid = %s::uuid AND captured_at IS NULL",
+                (day, mapid),
+            )
+        cur.execute(
+            "UPDATE maps SET captured_at = created_at AT TIME ZONE 'UTC', captured_source = 'created_at' "
+            "WHERE mapid = %s::uuid AND captured_at IS NULL",
+            (mapid,),
+        )
+    except Exception as e:
+        print("WARN search columns not updated: mapid={} err={}".format(mapid, e))
+        try:
+            conn.rollback()  # no-op under autocommit; keeps a non-autocommit conn usable
+        except Exception:
+            pass
 
 
 def _visibility_clause(groups):
@@ -766,6 +806,29 @@ def getSpaceKey(space_id):
     if row is None:
         return None
     return row[0]
+
+
+@pooled
+def getSpaceIdByKey(key):
+    """space.id (text) for a per-space API key, or None. Used for read-only
+    API-token auth on search."""
+    if not isinstance(key, str) or not key or len(key) > 255:
+        return None
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id::text FROM space WHERE key = %s AND COALESCE(is_deleted, FALSE) = FALSE LIMIT 1",
+            (key,),
+        )
+        row = cur.fetchone()
+    except Exception as e:
+        print("getSpaceIdByKey failed: err={}".format(e))
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return None
+    return row[0] if row else None
 
 
 @pooled
@@ -1062,3 +1125,133 @@ def searchMaps(payload, groups=None):
         conn.rollback()
         print("searchMaps failed: {}".format(e))
         return {"error": str(e)}
+
+####
+## Search v2: scope, area, date-times, time series
+####
+_V2_COLUMNS = (
+    "mapid::text AS mapid, name, tags, status, material_type, quality_score, "
+    "space_id::text AS space_id, publish_status, tilesurl, public_tilesurl, "
+    "to_char(captured_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS captured_at, "
+    "to_char(captured_end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS captured_end_at, "
+    "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, "
+    "ST_AsGeoJSON(location) AS geometry, "
+    "ST_AsGeoJSON(footprint::geometry) AS footprint"
+)
+
+
+def _v2_items(rows, groups):
+    """Visibility + shape. public_map_view swaps in the coarse public tiles for
+    non-members; this never exposes private fields (none are selected)."""
+    member = set(str(g).lower() for g in (groups or ()))
+    items = []
+    for row in public_map_view(rows, groups):
+        mine = str(row.get("space_id", "")).lower() in member
+        row["scope"] = "mine" if mine else "public"
+        row.pop("public_tilesurl", None)
+        if not mine:
+            row.pop("space_id", None)
+        for k in ("geometry", "footprint"):
+            if isinstance(row.get(k), str):
+                row[k] = json.loads(row[k])
+        items.append(row)
+    return items
+
+
+@pooled
+def searchMapsV2(q, groups=None):
+    vis_sql, vis_params = _visibility_clause(groups)
+    built = search_v2.build_search(q, groups, vis_sql, vis_params)
+    if built is None:
+        return {"items": [], "total": 0, "next": None}
+    where, params, order_sql, order_params = built
+    cur = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cur.execute("SELECT COUNT(*) AS n FROM maps" + where, params)
+        total = cur.fetchone()["n"]
+        cur.execute(
+            "SELECT " + _V2_COLUMNS + " FROM maps" + where
+            + " ORDER BY " + order_sql + " LIMIT %s OFFSET %s",
+            params + order_params + [q["limit"], q["offset"]],
+        )
+        items = _v2_items(cur.fetchall(), groups)
+    except Exception as e:
+        conn.rollback()
+        print("searchMapsV2 failed: {}".format(e))
+        raise
+    nxt = q["offset"] + q["limit"]
+    return {"items": items, "total": total, "next": nxt if nxt < total else None}
+
+
+@pooled
+def searchSeriesV2(q, groups=None):
+    """Maps covering (about) the same area, oldest first, plus per-day counts."""
+    vis_sql, vis_params = _visibility_clause(groups)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        if q["mapid"]:
+            # The anchor must itself be visible to the caller.
+            cur.execute(
+                "SELECT footprint::geometry AS g, material_type FROM maps WHERE mapid = %s::uuid AND "
+                + vis_sql + " AND footprint IS NOT NULL",
+                [q["mapid"]] + list(vis_params),
+            )
+            anchor = cur.fetchone()
+            if anchor is None:
+                return {"items": [], "buckets": [], "total": 0, "anchor": None}
+            anchor_sql = "SELECT %s::geometry AS a_geom"
+            a_params = [anchor["g"]]
+            # Same-area test between two maps: intersection over union.
+            denom = "ST_Area(ST_Union(footprint::geometry, a_geom))"
+            material = q["material_type"] or (anchor["material_type"] if q["same_material"] else None)
+            q = dict(q, material_type=material)
+        elif q.get("bbox"):
+            anchor_sql = "SELECT ST_MakeEnvelope(%s, %s, %s, %s, 4326) AS a_geom"
+            a_params = list(q["bbox"])
+            q = dict(q, bbox=None)
+            # Area query: how much of the map lies inside the box.
+            denom = "ST_Area(footprint::geometry)"
+        else:
+            n = q["near"]
+            anchor_sql = "SELECT ST_Buffer(ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s)::geometry AS a_geom"
+            a_params = [n["lon"], n["lat"], n["radius_m"]]
+            q = dict(q, near=None)
+            denom = "ST_Area(footprint::geometry)"
+
+        built = search_v2.build_where(q, groups, vis_sql, vis_params)
+        if built is None:
+            return {"items": [], "buckets": [], "total": 0, "anchor": q["mapid"]}
+        clauses, params = built
+        clauses.append("footprint IS NOT NULL")
+        clauses.append("ST_Intersects(footprint::geometry, a_geom)")
+        clauses.append(
+            "ST_Area(ST_Intersection(footprint::geometry, a_geom)) >= %s * "
+            "NULLIF(" + denom + ", 0)"
+        )
+        params.append(q["min_overlap"])
+        base = (
+            "FROM maps, (" + anchor_sql + ") AS anchor WHERE " + " AND ".join(clauses)
+        )
+        all_params = a_params + params
+        cur.execute(
+            "SELECT to_char(captured_at AT TIME ZONE %s, 'YYYY-MM-DD') AS day, COUNT(*) AS count "
+            + base + " GROUP BY day ORDER BY day",
+            [search_v2.LOCAL_TZ] + all_params,
+        )
+        buckets = [{"day": r["day"], "count": r["count"]} for r in cur.fetchall()]
+        cur.execute(
+            "SELECT " + _V2_COLUMNS + " " + base
+            + " ORDER BY captured_at ASC NULLS LAST, id ASC LIMIT %s",
+            all_params + [q["limit"]],
+        )
+        items = _v2_items(cur.fetchall(), groups)
+    except Exception as e:
+        conn.rollback()
+        print("searchSeriesV2 failed: {}".format(e))
+        raise
+    return {
+        "items": items,
+        "buckets": buckets,
+        "total": sum(b["count"] for b in buckets),
+        "anchor": q["mapid"],
+    }
