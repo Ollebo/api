@@ -130,6 +130,18 @@ def auth(headers):
 
 
 check("anonymous", auth({}) == (None, "anonymous"))
+search_auth.get_auth_context_for_token = lambda t: ["cookie-group"] if t == JWT else (_ for _ in ()).throw(JwtError("expired"))
+
+
+def auth_cookie(headers, cookies):
+    return search_auth.resolve_search_auth(lambda k: headers.get(k), lookup, cookies_get=cookies.get)
+
+
+check("cookie JWT", auth_cookie({}, {"access_token": JWT}) == (["cookie-group"], "cookie"))
+check("bad cookie -> anonymous, not 401", auth_cookie({}, {"access_token": "xx.yy.zz"}) == (None, "anonymous"))
+check("non-JWT cookie ignored", auth_cookie({}, {"access_token": "plain"}) == (None, "anonymous"))
+check("header beats cookie", auth_cookie({"X-Api-Key": "good-space-key"}, {"access_token": JWT})[1] == "api_key")
+check("no cookie jar still anonymous", auth({}) == (None, "anonymous"))
 check("jwt bearer", auth({"Authorization": "Bearer " + JWT}) == (["jwt-group"], "jwt"))
 check("X-Api-Key", auth({"X-Api-Key": "good-space-key"}) == ([S1], "api_key"))
 check("Bearer api key", auth({"Authorization": "Bearer good-space-key"}) == ([S1], "api_key"))

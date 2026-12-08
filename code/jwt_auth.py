@@ -154,6 +154,12 @@ def get_auth_context(headers_get):
     token = _extract_bearer(headers_get)
     if token is None:
         return None
+    return get_auth_context_for_token(token)
+
+
+def get_auth_context_for_token(token):
+    """Same as get_auth_context but for an already-extracted JWT string (e.g.
+    the dashboard's access_token cookie)."""
     if not JWT_JWKS_URL:
         print("WARN: JWT disabled; ignoring Bearer token")
         return None
