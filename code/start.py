@@ -14,7 +14,7 @@ from flask import Flask, Response, request, render_template, url_for, redirect, 
 from flask_cors import CORS
 from flask_swagger_ui import get_swaggerui_blueprint
 from prometheus_flask_exporter import PrometheusMetrics
-from maps import maps, mapsSearch
+from maps import maps, mapsSearch, mapsSearchV2, mapsSeriesV2
 from models import models
 from event import event, recent, authorize_mission_read
 from missions import missions, mission, missionValidate, missionHello
@@ -24,6 +24,7 @@ from sse_bridge import start_bridge, subscribe
 from db.postgis import getRecentEvents, healthcheck as pg_healthcheck, releaseConnection
 from auth import verify_map_request, verify_model_request
 from jwt_auth import get_auth_context, JwtError
+from search_auth import resolve_search_auth
 
 app = Flask(__name__)
 
@@ -184,6 +185,27 @@ def searchRoute():
 		_log_jwt_failure("POST /search/", str(e))
 		return jsonify({"error": "unauthorized", "detail": str(e)}), 401
 	return mapsSearch(payload, groups=groups)
+
+
+def _search_v2(route, handler):
+	payload = request.get_json(silent=True)
+	try:
+		groups, _via = resolve_search_auth(request.headers.get)
+	except JwtError as e:
+		_log_jwt_failure(route, str(e))
+		return jsonify({"error": "unauthorized", "detail": str(e)}), 401
+	body, status = handler(payload, groups=groups)
+	return jsonify(body), status
+
+
+@app.route("/search/v2",methods = ['POST'])
+def searchV2Route():
+	return _search_v2("POST /search/v2", mapsSearchV2)
+
+
+@app.route("/search/v2/series",methods = ['POST'])
+def searchSeriesV2Route():
+	return _search_v2("POST /search/v2/series", mapsSeriesV2)
 
 
 @app.route("/missions/",methods = ['GET', 'POST', 'PUT'])
