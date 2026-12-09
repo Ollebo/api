@@ -95,6 +95,20 @@ check("order by captured desc", order.startswith("captured_at DESC"))
 check("scope=mine without spaces is empty", sv.build_search(sv.parse_search({"scope": "mine"}), None, *ANON) is None)
 where, params, _, _ = sv.build_search(sv.parse_search({"scope": "mine"}), [S1], *VIS)
 check("scope=mine filters by space", "space_id = ANY(%s::uuid[])" in where and [S1] in params and "public" not in params)
+S2 = "22222222-2222-2222-2222-222222222222"
+S3 = "33333333-3333-3333-3333-333333333333"
+w, p, _, _ = sv.build_search(sv.parse_search({"scope": "mine", "space_ids": [S1]}), [S1, S2], *VIS)
+check("space_ids narrows mine to one space", [S1] in p and [S1, S2] not in p)
+check("space_ids is case-insensitive", sv.build_search(sv.parse_search({"scope": "mine", "space_ids": [S1.upper()]}), [S1, S2], *VIS) is not None)
+check("space_ids cannot widen beyond the token", sv.build_search(sv.parse_search({"scope": "mine", "space_ids": [S3]}), [S1, S2], *VIS) is None)
+check("space_ids with no memberships is empty", sv.build_search(sv.parse_search({"scope": "mine", "space_ids": [S1]}), None, *ANON) is None)
+check("no space_ids keeps all own spaces", [S1, S2] in sv.build_search(sv.parse_search({"scope": "mine"}), [S1, S2], *VIS)[1])
+for bad in ("x", ["nope"], [1], list(range(51))):
+    try:
+        sv.parse_search({"space_ids": bad}); ok = False
+    except sv.SearchError:
+        ok = True
+    check("bad space_ids {!r} -> 400".format(str(bad)[:20]), ok)
 where, params, _, _ = sv.build_search(sv.parse_search({"scope": "public"}), [S1], *VIS)
 check("scope=public only public", "publish_status = %s" in where and "public" in params and VIS[0] not in where)
 where, params, _, _ = sv.build_search(sv.parse_search({"scope": "all"}), None, *ANON)

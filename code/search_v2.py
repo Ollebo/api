@@ -135,6 +135,22 @@ def _int(v, name, lo, hi, default):
     return v
 
 
+def _space_ids(v):
+    """Optional narrowing list for scope=mine. It can only shrink the caller's own
+    spaces (build_where intersects it with the token's groups), never widen."""
+    if v in (None, ""):
+        return None
+    if not isinstance(v, list) or len(v) > 50:
+        raise SearchError("space_ids must be a list of at most 50 space ids")
+    out = []
+    for item in v:
+        try:
+            out.append(str(uuid.UUID(str(item))))
+        except (ValueError, AttributeError):
+            raise SearchError("space_ids must contain space UUIDs")
+    return out
+
+
 def _common(payload):
     if not isinstance(payload, dict):
         raise SearchError("body must be a JSON object")
@@ -153,6 +169,7 @@ def _common(payload):
         "near": _near(payload.get("near")),
         "material_type": _opt_str(payload, "material_type"),
         "min_quality": None,
+        "space_ids": _space_ids(payload.get("space_ids")),
     }
     if payload.get("from") not in (None, ""):
         q["from"] = parse_when(payload.get("from"), "from")
@@ -218,10 +235,14 @@ def build_where(q, groups, vis_sql, vis_params):
 
     scope = q["scope"]
     if scope == "mine":
-        if not groups:
+        own = list(groups or [])
+        if q.get("space_ids") is not None:
+            wanted = set(q["space_ids"])
+            own = [g for g in own if str(g).lower() in wanted]
+        if not own:
             return None
         clauses.append("space_id = ANY(%s::uuid[])")
-        params.append(list(groups))
+        params.append(own)
     elif scope == "public":
         clauses.append("publish_status = %s")
         params.append("public")
