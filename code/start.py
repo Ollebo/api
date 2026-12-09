@@ -190,7 +190,7 @@ def searchRoute():
 def _search_v2(route, handler):
 	payload = request.get_json(silent=True)
 	try:
-		groups, _via = resolve_search_auth(request.headers.get)
+		groups, _via = resolve_search_auth(request.headers.get, cookies_get=request.cookies.get)
 	except JwtError as e:
 		_log_jwt_failure(route, str(e))
 		return jsonify({"error": "unauthorized", "detail": str(e)}), 401
