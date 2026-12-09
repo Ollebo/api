@@ -306,6 +306,95 @@ OPENAPI_SPEC = {
                 },
             },
         },
+        "/v2/missions": {
+            "parameters": [
+                {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer", "default": 200, "minimum": 1, "maximum": 1000}},
+                {"name": "offset", "in": "query", "required": False, "schema": {"type": "integer", "default": 0, "minimum": 0}},
+            ],
+            "get": {
+                "tags": ["missions"],
+                "summary": "List missions the caller may see (scoped)",
+                "description": "Public missions, plus the missions of every space in the Bearer JWT's `groups`. Never returns the mission `key` or any ingest/video credentials. `space_id` is only present for missions in the caller's own spaces. Prefer this to the legacy unscoped `GET /missions/`.",
+                "security": [{"BearerAuth": []}, {}],
+                "responses": {
+                    "200": {"description": "Page of missions", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MissionPage"}}}},
+                    "400": {"description": "Bad paging parameter"},
+                    "401": {"description": "Malformed/invalid token"},
+                },
+            },
+        },
+        "/v2/missions/{mission_id}": {
+            "parameters": [
+                {"name": "mission_id", "in": "path", "required": True, "schema": {"type": "string", "format": "uuid"}, "description": "Mission id (not the key)"},
+            ],
+            "get": {
+                "tags": ["missions"],
+                "summary": "One mission (scoped)",
+                "description": "404 both when the mission does not exist and when the caller may not see it.",
+                "security": [{"BearerAuth": []}, {}],
+                "responses": {
+                    "200": {"description": "Mission", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Mission"}}}},
+                    "401": {"description": "Malformed/invalid token"},
+                    "404": {"description": "Not found or not visible"},
+                },
+            },
+        },
+        "/v2/missions/{mission_id}/events": {
+            "parameters": [
+                {"name": "mission_id", "in": "path", "required": True, "schema": {"type": "string", "format": "uuid"}},
+                {"name": "from", "in": "query", "required": False, "schema": {"type": "string", "format": "date-time"}, "description": "ISO-8601; no offset means UTC. Default: `to` minus 60 minutes."},
+                {"name": "to", "in": "query", "required": False, "schema": {"type": "string", "format": "date-time"}, "description": "ISO-8601, exclusive; default now. Range is limited to 31 days."},
+                {"name": "type", "in": "query", "required": False, "schema": {"type": "string", "maxLength": 64}, "description": "e.g. location, measurement, picture, alert"},
+                {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer", "default": 200, "minimum": 1, "maximum": 1000}},
+                {"name": "offset", "in": "query", "required": False, "schema": {"type": "integer", "default": 0, "minimum": 0}},
+            ],
+            "get": {
+                "tags": ["events"],
+                "summary": "Mission event history (scoped)",
+                "description": "`mission_data` rows between `from` and `to`, oldest first. Public missions are open; a private mission requires a Bearer JWT whose `groups` contains its `space_id`. Complements `/event/{mission_id}/recent`, which is capped at 60 minutes.",
+                "security": [{"BearerAuth": []}, {}],
+                "responses": {
+                    "200": {"description": "`{items, next, from, to}`; `next` is the next offset or null", "content": {"application/json": {"schema": {"type": "object"}}}},
+                    "400": {"description": "Bad time range, type or paging parameter"},
+                    "401": {"description": "Malformed/invalid token"},
+                    "404": {"description": "Not found or not visible"},
+                },
+            },
+        },
+        "/v2/missions/{mission_id}/pictures": {
+            "parameters": [
+                {"name": "mission_id", "in": "path", "required": True, "schema": {"type": "string", "format": "uuid"}},
+                {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer", "default": 200, "minimum": 1, "maximum": 1000}},
+                {"name": "offset", "in": "query", "required": False, "schema": {"type": "integer", "default": 0, "minimum": 0}},
+            ],
+            "get": {
+                "tags": ["missions"],
+                "summary": "Picture events of a mission (members only)",
+                "description": "Newest first, last 31 days. Raw drone photos are never public, so this requires membership of the mission's space even for a public mission. Each item has a `download` path for the bytes (`GET /mission/{id}/picture/{picture_id}`); the stored object URL is never returned.",
+                "security": [{"BearerAuth": []}],
+                "responses": {
+                    "200": {"description": "`{items, next}`", "content": {"application/json": {"schema": {"type": "object"}}}},
+                    "401": {"description": "No token"},
+                    "404": {"description": "Not found, or caller is not a member"},
+                },
+            },
+        },
+        "/v2/maps/{mapid}": {
+            "parameters": [
+                {"name": "mapid", "in": "path", "required": True, "schema": {"type": "string", "format": "uuid"}},
+            ],
+            "get": {
+                "tags": ["maps"],
+                "summary": "One map (scoped)",
+                "description": "Same visibility and public rewrite as `GET /maps/`: members get the full row, everyone else only a publicly published map with its coarse public `tilesurl` and private fields removed.",
+                "security": [{"BearerAuth": []}, {}],
+                "responses": {
+                    "200": {"description": "Map row", "content": {"application/json": {"schema": {"type": "object"}}}},
+                    "401": {"description": "Malformed/invalid token"},
+                    "404": {"description": "Not found or not visible"},
+                },
+            },
+        },
         "/event/public/stream": {
             "get": {
                 "tags": ["events"],
@@ -333,6 +422,29 @@ OPENAPI_SPEC = {
             },
         },
         "schemas": {
+            "Mission": {
+                "type": "object",
+                "description": "Reader view of a mission. Never includes `key` or video/ingest credentials.",
+                "properties": {
+                    "id": {"type": "string", "format": "uuid"},
+                    "name": {"type": "string"},
+                    "space_id": {"type": "string", "format": "uuid", "description": "Only present for members of the owning space."},
+                    "is_public": {"type": "boolean"},
+                    "tags": {"type": "string"},
+                    "number_of_events": {"type": "integer"},
+                    "number_of_pictures": {"type": "integer"},
+                    "created_at": {"type": "string"},
+                    "updated_at": {"type": "string"},
+                    "stats_updated_at": {"type": "string", "nullable": True},
+                },
+            },
+            "MissionPage": {
+                "type": "object",
+                "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/Mission"}},
+                    "next": {"type": "integer", "nullable": True, "description": "Next offset, or null on the last page."},
+                },
+            },
             "MapCreate": {
                 "type": "object",
                 "properties": {

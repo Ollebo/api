@@ -21,7 +21,10 @@ from missions import missions, mission, missionValidate, missionHello
 from pictures import upload_picture, download_picture
 from openapi import OPENAPI_SPEC
 from sse_bridge import start_bridge, subscribe
-from db.postgis import getRecentEvents, healthcheck as pg_healthcheck, releaseConnection
+from db.postgis import (getRecentEvents, healthcheck as pg_healthcheck, releaseConnection,
+                        listMissionsScoped, getMissionScoped, getEventsRange,
+                        listPictureEvents, getMapScoped)
+import mission_read
 from auth import verify_map_request, verify_model_request
 from jwt_auth import get_auth_context, JwtError
 from search_auth import resolve_search_auth
@@ -217,6 +220,122 @@ def missionsRoute():
 def missionRoute(id):
 	payload = request.get_json(silent=True)
 	return mission(id,request)
+
+# ---- Space-scoped reads (/v2). Bearer JWT optional: without one only public
+# missions/maps are visible; with one, the caller's `groups` spaces are added.
+# The legacy unscoped /missions/ and /mission/<id> above are left for existing
+# callers; new clients (MCP, dashboards) must use these.
+
+def _scoped_groups(route):
+	"""(groups, None) or (None, error_response)."""
+	try:
+		return get_auth_context(request.headers.get), None
+	except JwtError as e:
+		_log_jwt_failure(route, str(e))
+		return None, (jsonify({"error": "unauthorized", "detail": str(e)}), 401)
+
+
+def _readable_mission(mission_id, route, members_only=False):
+	"""Resolve a mission the caller may read.
+
+	members_only=True is for material that is never public (raw pictures):
+	a public mission is not enough, the caller must belong to its space.
+	Returns (mission_row, None) or (None, error_response).
+	"""
+	mid = mission_read.parse_uuid(mission_id)
+	if mid is None:
+		return None, (jsonify({"error": "not found"}), 404)
+	groups, err = _scoped_groups(route)
+	if err:
+		return None, err
+	mission_row = getMissionScoped(mid, groups)
+	if mission_row is None:
+		# Same answer for "does not exist" and "not yours": no probing.
+		return None, (jsonify({"error": "not found"}), 404)
+	if members_only and not mission_read.is_member(groups, mission_row.get("space_id")):
+		if not groups:
+			return None, (jsonify({"error": "unauthorized"}), 401)
+		return None, (jsonify({"error": "not found"}), 404)
+	return mission_row, None
+
+
+def _bad_request(e):
+	return jsonify({"error": "bad_request", "detail": str(e)}), 400
+
+
+@app.route("/v2/missions", methods=['GET'])
+def missionsScopedRoute():
+	groups, err = _scoped_groups("GET /v2/missions")
+	if err:
+		return err
+	try:
+		q = mission_read.parse_list_query(request.args)
+	except mission_read.BadRequest as e:
+		return _bad_request(e)
+	rows = listMissionsScoped(groups, q["limit"], q["offset"])
+	if rows is None:
+		return jsonify({"error": "query_failed"}), 500
+	return jsonify(mission_read.page(rows, q["limit"], q["offset"]))
+
+
+@app.route("/v2/missions/<mission_id>", methods=['GET'])
+def missionScopedRoute(mission_id):
+	row, err = _readable_mission(mission_id, "GET /v2/missions/<id>")
+	if err:
+		return err
+	return jsonify(row)
+
+
+@app.route("/v2/missions/<mission_id>/events", methods=['GET'])
+def missionEventsRangeRoute(mission_id):
+	row, err = _readable_mission(mission_id, "GET /v2/missions/<id>/events")
+	if err:
+		return err
+	try:
+		q = mission_read.parse_events_query(request.args)
+	except mission_read.BadRequest as e:
+		return _bad_request(e)
+	rows = getEventsRange(row["id"], q["from"], q["to"], q["type"], q["limit"], q["offset"])
+	if rows is None:
+		return jsonify({"error": "query_failed"}), 500
+	body = mission_read.page(rows, q["limit"], q["offset"])
+	body["from"], body["to"] = q["from"].isoformat(), q["to"].isoformat()
+	return jsonify(body)
+
+
+@app.route("/v2/missions/<mission_id>/pictures", methods=['GET'])
+def missionPicturesRoute(mission_id):
+	# Raw drone photos are never spread outside the owning space, even for a
+	# public mission (spridningstillstand.md section 3), so members only.
+	row, err = _readable_mission(mission_id, "GET /v2/missions/<id>/pictures", members_only=True)
+	if err:
+		return err
+	try:
+		q = mission_read.parse_list_query(request.args)
+	except mission_read.BadRequest as e:
+		return _bad_request(e)
+	rows = listPictureEvents(row["id"], q["limit"], q["offset"])
+	if rows is None:
+		return jsonify({"error": "query_failed"}), 500
+	body = mission_read.page(rows, q["limit"], q["offset"])
+	for item in body["items"]:
+		item["download"] = "/mission/{}/picture/{}".format(row["id"], item["picture_id"])
+	return jsonify(body)
+
+
+@app.route("/v2/maps/<mapid>", methods=['GET'])
+def mapScopedRoute(mapid):
+	mid = mission_read.parse_uuid(mapid)
+	if mid is None:
+		return jsonify({"error": "not found"}), 404
+	groups, err = _scoped_groups("GET /v2/maps/<id>")
+	if err:
+		return err
+	row = getMapScoped(mid, groups)
+	if row is None:
+		return jsonify({"error": "not found"}), 404
+	return jsonify(row)
+
 
 @app.route("/mission/validate/<key>",methods = ['GET'])
 def missionValidateRoute(key):
