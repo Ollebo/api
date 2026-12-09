@@ -1,3 +1,4 @@
+import mission_read
 import psycopg2
 import json
 import os
@@ -710,6 +711,143 @@ def getMission(id):
     cur.execute(postgreSQL_select_Query)
     mission = json.dumps(cur.fetchall(), indent=4, sort_keys=True, default=str)
     return mission
+
+
+# Columns a reader may see. Deliberately excludes `key` (the ingest secret),
+# video publish credentials/ingest URL and the device upload/stream URLs.
+_MISSION_PUBLIC_COLS = (
+    "id, name, space_id, is_public, tags, "
+    "number_of_events, number_of_pictures, "
+    "to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS') AS created_at, "
+    "to_char(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS') AS updated_at, "
+    "to_char(stats_updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS') AS stats_updated_at"
+)
+
+
+@pooled
+def listMissionsScoped(groups, limit=200, offset=0):
+    vis_sql, vis_params = mission_read.visibility_clause(groups)
+    query = ("SELECT " + _MISSION_PUBLIC_COLS + " FROM missions WHERE " + vis_sql +
+             " ORDER BY created_at DESC, id LIMIT %s OFFSET %s")
+    cur = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cur.execute(query, vis_params + [int(limit) + 1, int(offset)])
+        return mission_read.strip_foreign_space(cur.fetchall(), groups)
+    except Exception as e:
+        conn.rollback()
+        print("listMissionsScoped failed: {}".format(e))
+        return None
+
+
+@pooled
+def getMissionScoped(mission_id, groups):
+    vis_sql, vis_params = mission_read.visibility_clause(groups)
+    query = ("SELECT " + _MISSION_PUBLIC_COLS + " FROM missions WHERE id = %s::uuid AND " + vis_sql)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cur.execute(query, [str(mission_id)] + vis_params)
+        rows = mission_read.strip_foreign_space(cur.fetchall(), groups)
+        return rows[0] if rows else None
+    except Exception as e:
+        conn.rollback()
+        print("getMissionScoped failed: {}".format(e))
+        return None
+
+
+_EVENT_COLS = (
+    "mission, type, temperature, humidity, "
+    "ST_AsGeoJSON(location) AS location, "
+    "img, x, y, z, data, jsonData, device, deviceJSON, "
+    "to_char(db_insert_time AT TIME ZONE 'UTC', "
+    "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS db_insert_time"
+)
+
+
+def _parse_event_locations(rows):
+    for row in rows:
+        if row.get("location"):
+            try:
+                row["location"] = json.loads(row["location"])
+            except (TypeError, ValueError):
+                pass
+    return rows
+
+
+@pooled
+def getEventsRange(mission_id, start, end, etype=None, limit=200, offset=0):
+    """Mission history between two tz-aware instants, oldest first.
+
+    `"time"` is the hypertable partition column (naive, server-local). It is
+    bounded by the range plus a day either side for devices with skewed clocks,
+    so only the relevant chunks are read (see getRecentEvents / Ollebo/api#3).
+    """
+    query = (
+        "SELECT " + _EVENT_COLS + " FROM mission_data "
+        "WHERE mission = %s "
+        "AND \"time\" >= (%s::timestamptz AT TIME ZONE current_setting('TimeZone')) - interval '1 day' "
+        "AND \"time\" <= (%s::timestamptz AT TIME ZONE current_setting('TimeZone')) + interval '1 day' "
+        "AND db_insert_time >= %s AND db_insert_time < %s "
+    )
+    params = [str(mission_id), start, end, start, end]
+    if etype:
+        query += "AND type = %s "
+        params.append(etype)
+    query += "ORDER BY db_insert_time ASC LIMIT %s OFFSET %s"
+    params += [int(limit) + 1, int(offset)]
+    cur = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cur.execute(query, params)
+        return _parse_event_locations(cur.fetchall())
+    except Exception as e:
+        conn.rollback()
+        print("getEventsRange failed: {}".format(e))
+        return None
+
+
+@pooled
+def listPictureEvents(mission_id, limit=200, offset=0):
+    """Picture events for a mission, newest first. Never exposes `img` (the raw
+    object URL); clients fetch bytes through the member-only picture route."""
+    query = (
+        "SELECT jsonData->>'picture_id' AS picture_id, "
+        "jsonData->>'status' AS status, "
+        "ST_AsGeoJSON(location) AS location, z, device, "
+        "to_char(db_insert_time AT TIME ZONE 'UTC', "
+        "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS db_insert_time "
+        "FROM mission_data WHERE mission = %s AND type = 'picture' "
+        "AND jsonData->>'picture_id' IS NOT NULL "
+        "AND \"time\" >= LOCALTIMESTAMP - interval '31 days' "
+        "ORDER BY db_insert_time DESC LIMIT %s OFFSET %s"
+    )
+    cur = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cur.execute(query, (str(mission_id), int(limit) + 1, int(offset)))
+        return _parse_event_locations(cur.fetchall())
+    except Exception as e:
+        conn.rollback()
+        print("listPictureEvents failed: {}".format(e))
+        return None
+
+
+@pooled
+def getMapScoped(mapid, groups=None):
+    """One map by id, with the same visibility and public rewrite as the list."""
+    vis_sql, vis_params = _visibility_clause(groups)
+    query = (
+        "SELECT *, ST_AsGeoJSON(location), "
+        "TO_CHAR(created_at, 'YYYY-MM-DD') AS created_at, "
+        "TO_CHAR(updated_at, 'YYYY-MM-DD') AS updated_at "
+        "FROM maps WHERE mapid = %s::uuid AND " + vis_sql
+    )
+    cur = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cur.execute(query, [str(mapid)] + vis_params)
+        rows = public_map_view(cur.fetchall(), groups)
+        return rows[0] if rows else None
+    except Exception as e:
+        conn.rollback()
+        print("getMapScoped failed: {}".format(e))
+        return None
 
 
 @pooled
