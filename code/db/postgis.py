@@ -626,6 +626,19 @@ def _apply_search_columns(cur, mapid, mapData):
             pass
 
 
+# Extra columns for maps served by a customer's mapserver (dw migration 034).
+# Subqueries rather than a join: the visibility and search clauses use bare
+# column names (space_id, name, tags) that `mapserver` also has. Both are NULL
+# for hosted maps. mapserver_online is also NULL for a mapserver that never sent
+# a heartbeat (it uses dw's older /api/selfhosted): unknown, not offline.
+_MAPSERVER_COLUMNS = (
+    "(SELECT ms.hostname FROM mapserver ms WHERE ms.id = maps.mapserver_id) "
+    "AS mapserver_hostname, "
+    "(SELECT ms.last_seen_at > now() - interval '5 minutes' FROM mapserver ms "
+    "WHERE ms.id = maps.mapserver_id) AS mapserver_online"
+)
+
+
 def _visibility_clause(groups):
     # MAPS. `groups` are the caller's authorized space_ids — validated canonical
     # UUIDs from jwt_auth.get_auth_context, so the `::uuid[]` cast below is safe.
@@ -675,8 +688,9 @@ def getDataDb(db="maps", groups=None):
     query = (
         "SELECT *, ST_AsGeoJSON(location), "
         "TO_CHAR(created_at, 'YYYY-MM-DD') AS created_at, "
-        "TO_CHAR(updated_at, 'YYYY-MM-DD') AS updated_at "
-        "FROM maps WHERE " + vis_sql
+        "TO_CHAR(updated_at, 'YYYY-MM-DD') AS updated_at, "
+        + _MAPSERVER_COLUMNS +
+        " FROM maps WHERE " + vis_sql
     )
     cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
@@ -836,8 +850,9 @@ def getMapScoped(mapid, groups=None):
     query = (
         "SELECT *, ST_AsGeoJSON(location), "
         "TO_CHAR(created_at, 'YYYY-MM-DD') AS created_at, "
-        "TO_CHAR(updated_at, 'YYYY-MM-DD') AS updated_at "
-        "FROM maps WHERE mapid = %s::uuid AND " + vis_sql
+        "TO_CHAR(updated_at, 'YYYY-MM-DD') AS updated_at, "
+        + _MAPSERVER_COLUMNS +
+        " FROM maps WHERE mapid = %s::uuid AND " + vis_sql
     )
     cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
@@ -1252,8 +1267,9 @@ def searchMaps(payload, groups=None):
     query = (
         "SELECT *, ST_AsGeoJSON(location) AS geometry, "
         "TO_CHAR(created_at, 'YYYY-MM-DD') AS created_at, "
-        "TO_CHAR(updated_at, 'YYYY-MM-DD') AS updated_at "
-        "FROM maps" + where
+        "TO_CHAR(updated_at, 'YYYY-MM-DD') AS updated_at, "
+        + _MAPSERVER_COLUMNS +
+        " FROM maps" + where
     )
     cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
@@ -1274,7 +1290,8 @@ _V2_COLUMNS = (
     "to_char(captured_end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS captured_end_at, "
     "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, "
     "ST_AsGeoJSON(location) AS geometry, "
-    "ST_AsGeoJSON(footprint::geometry) AS footprint"
+    "ST_AsGeoJSON(footprint::geometry) AS footprint, "
+    "source, " + _MAPSERVER_COLUMNS
 )
 
 
