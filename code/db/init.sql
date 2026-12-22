@@ -27,11 +27,11 @@ CREATE TABLE IF NOT EXISTS maps (
     space_id    UUID,
     asset_id    UUID,
     name        VARCHAR(250),
-    tags        TEXT[],
+    tags        VARCHAR(250),
     status      VARCHAR(250),
     access      VARCHAR(250),
     originFile  VARCHAR(250),
-    mapid       VARCHAR(250),
+    mapid       UUID,
     accessid    VARCHAR(250),
     action      VARCHAR(250),
     location    geography(POINT),
@@ -42,19 +42,49 @@ CREATE TABLE IF NOT EXISTS maps (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Columns the map queries read, from dw migrations 025-034 (../dw/db/migrations).
+ALTER TABLE maps
+    ADD COLUMN IF NOT EXISTS material_type VARCHAR(32),
+    ADD COLUMN IF NOT EXISTS publish_status VARCHAR(20) NOT NULL DEFAULT 'private',
+    ADD COLUMN IF NOT EXISTS publish_reason VARCHAR(300),
+    ADD COLUMN IF NOT EXISTS public_tilesurl VARCHAR(500),
+    ADD COLUMN IF NOT EXISTS public_maxzoom INT,
+    ADD COLUMN IF NOT EXISTS public_resolution_m NUMERIC(8, 3),
+    ADD COLUMN IF NOT EXISTS quality_score SMALLINT,
+    ADD COLUMN IF NOT EXISTS footprint geography(POLYGON, 4326),
+    ADD COLUMN IF NOT EXISTS captured_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS captured_end_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS captured_source VARCHAR(20);
+
+-- Customer-hosted mapservers. Only the columns the api reads.
+CREATE TABLE IF NOT EXISTS mapserver (
+    id           UUID PRIMARY KEY,
+    space_id     UUID,
+    name         VARCHAR(255),
+    hostname     VARCHAR(255) UNIQUE,
+    last_seen_at TIMESTAMPTZ
+);
+
+-- A hosted map has an asset, an external one has a mapserver and no asset.
+ALTER TABLE maps
+    ADD COLUMN IF NOT EXISTS source VARCHAR(20) NOT NULL DEFAULT 'hosted'
+        CHECK (source IN ('hosted', 'external')),
+    ADD COLUMN IF NOT EXISTS mapserver_id UUID REFERENCES mapserver (id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS mapserver_map_key VARCHAR(250);
+
 -- Demo rows so anonymous vs JWT'd GET/search can be exercised end-to-end.
 INSERT INTO maps (creator_id, space_id, asset_id, name, tags, status, access, mapid, location)
 VALUES
  ('00000000-0000-0000-0000-000000000001',
   '11111111-1111-1111-1111-111111111111',
   '00000000-0000-0000-0000-000000000000',
-  'public-demo', ARRAY['demo','public'], 'ready', 'public',
+  'public-demo', 'demo,public', 'ready', 'public',
   'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
   ST_SetSRID(ST_MakePoint(18.0686, 59.3293), 4326)::geography),
  ('00000000-0000-0000-0000-000000000001',
   '22222222-2222-2222-2222-222222222222',
   '00000000-0000-0000-0000-000000000000',
-  'private-demo', ARRAY['demo','private'], 'ready', 'private',
+  'private-demo', 'demo,private', 'ready', 'private',
   'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
   ST_SetSRID(ST_MakePoint(18.0686, 59.3293), 4326)::geography)
 ON CONFLICT DO NOTHING;
@@ -148,3 +178,23 @@ CREATE TABLE IF NOT EXISTS mission_data (
 
 CREATE INDEX IF NOT EXISTS mission_data_mission_time_idx
     ON mission_data (mission, db_insert_time DESC);
+
+UPDATE maps SET publish_status = 'public', public_tilesurl = 'https://maps.ollebo.com/public/demo'
+WHERE mapid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+INSERT INTO mapserver (id, space_id, name, hostname, last_seen_at)
+VALUES ('33333333-3333-3333-3333-333333333333', '22222222-2222-2222-2222-222222222222',
+        'demo', 'demo1.ms.ollebo.com', now())
+ON CONFLICT DO NOTHING;
+
+-- An external map its owner marked public: still only listed to its space.
+INSERT INTO maps (creator_id, space_id, name, tags, status, access, mapid, location,
+                  source, mapserver_id, mapserver_map_key, tilesurl)
+VALUES ('00000000-0000-0000-0000-000000000001',
+        '22222222-2222-2222-2222-222222222222',
+        'external-demo', 'demo,external', 'ready', 'public',
+        'cccccccc-cccc-cccc-cccc-cccccccccccc',
+        ST_SetSRID(ST_MakePoint(18.0686, 59.3293), 4326)::geography,
+        'external', '33333333-3333-3333-3333-333333333333', 'demo',
+        'https://demo1.ms.ollebo.com/tiles/{z}/{x}/{y}.png')
+ON CONFLICT DO NOTHING;
