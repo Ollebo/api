@@ -5,6 +5,7 @@ from nats.errors import TimeoutError
 
 
 EVENTS_MAX_AGE_SECONDS = 15 * 60
+MODEL_STATUS_MAX_AGE_SECONDS = 15 * 60
 
 
 async def main():
@@ -36,6 +37,23 @@ async def main():
         await js.add_stream(name="maps", subjects=["maps", "work"])
     except Exception as e:
         print("add_stream maps failed (may already exist): {}".format(e))
+
+    # 3D models (epic Ollebo/ollebo-maps#22). The old `models` stream (subject
+    # `models`, created by map-maker) stays as it is: its consumer has no
+    # subject filter, so nothing new is added to it.
+    #   model_jobs    work for the conversion workers, one subject per format
+    #                 family (mesh, pointcloud, bim, cad, gis), and the jobs
+    #                 that failed three times.
+    #   model_status  status changes for open browsers. Short-lived: the
+    #                 database holds the real state.
+    for name, subjects, extra in (
+        ("model_jobs", ["models.convert.*", "models.failed"], {}),
+        ("model_status", ["models.status.>"], {"max_age": MODEL_STATUS_MAX_AGE_SECONDS}),
+    ):
+        try:
+            await js.add_stream(name=name, subjects=subjects, **extra)
+        except Exception as e:
+            print("add_stream {} failed (may already exist): {}".format(name, e))
 
     await nc.close()
 

@@ -9,6 +9,7 @@ import json
 import os
 import queue
 import re
+import time
 
 from flask import Flask, Response, request, render_template, url_for, redirect, jsonify, stream_with_context
 from flask_cors import CORS
@@ -160,6 +161,67 @@ def modelsRoute():
 		_log_jwt_failure("GET /models/", str(e))
 		return jsonify({"error": "unauthorized", "detail": str(e)}), 401
 	return models(payload, request, groups=groups)
+
+@app.route("/models/stream", methods=['GET'])
+def modelsStreamRoute():
+	# Live status of the caller's own models (pending -> processing -> ready or
+	# failed) while a worker converts them. Members only: the subscription is
+	# models.status.<space>.>, one per space the caller belongs to, so another
+	# space's events never reach this connection. Optional ?space=<id> narrows
+	# it to one of those spaces; it can never widen it.
+	try:
+		groups, _via = resolve_search_auth(request.headers.get, cookies_get=request.cookies.get)
+	except JwtError as e:
+		_log_jwt_failure("GET /models/stream", str(e))
+		return jsonify({"error": "unauthorized", "detail": str(e)}), 401
+	if not groups:
+		return jsonify({"error": "unauthorized"}), 401
+	spaces = sorted({str(g).lower() for g in groups})
+	wanted = (request.args.get("space") or "").strip().lower()
+	if wanted:
+		if wanted not in spaces:
+			return jsonify({"error": "forbidden"}), 403
+		spaces = [wanted]
+
+	def shape(wrapper):
+		return {"timestamp": wrapper.get("timestamp"), "model": wrapper.get("data")}
+
+	subs = [subscribe("models.status.{}.>".format(s), shape=shape) for s in spaces]
+
+	def gen():
+		try:
+			yield "event: ready\ndata: {}\n\n"
+			idle = 0.0
+			while True:
+				sent = False
+				for q, _cancel in subs:
+					try:
+						item = q.get_nowait()
+					except queue.Empty:
+						continue
+					sent = True
+					yield "event: model\ndata: " + json.dumps(item, default=str) + "\n\n"
+				if sent:
+					idle = 0.0
+					continue
+				time.sleep(0.5)
+				idle += 0.5
+				if idle >= 15:
+					idle = 0.0
+					yield ": ping\n\n"
+		finally:
+			for _q, cancel in subs:
+				cancel()
+
+	return Response(
+		stream_with_context(gen()),
+		mimetype="text/event-stream",
+		headers={
+			"Cache-Control": "no-cache",
+			"X-Accel-Buffering": "no",
+			"Connection": "keep-alive",
+		},
+	)
 
 @app.route("/models/<modelid>",methods = ['PATCH'])
 def modelPatchRoute(modelid):
