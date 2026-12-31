@@ -46,9 +46,13 @@ async def main():
     #                 that failed three times.
     #   model_status  status changes for open browsers. Short-lived: the
     #                 database holds the real state.
+    #   annotation_events  notices that a measurement or note changed.
     for name, subjects, extra in (
         ("model_jobs", ["models.convert.*", "models.failed"], {}),
         ("model_status", ["models.status.>"], {"max_age": MODEL_STATUS_MAX_AGE_SECONDS}),
+        # "Something changed" notices for open browsers; the annotations
+        # themselves live in dw.
+        ("annotation_events", ["annotations.changed.>"], {"max_age": MODEL_STATUS_MAX_AGE_SECONDS}),
     ):
         try:
             await js.add_stream(name=name, subjects=subjects, **extra)
