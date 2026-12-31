@@ -162,17 +162,16 @@ def modelsRoute():
 		return jsonify({"error": "unauthorized", "detail": str(e)}), 401
 	return models(payload, request, groups=groups)
 
-@app.route("/models/stream", methods=['GET'])
-def modelsStreamRoute():
-	# Live status of the caller's own models (pending -> processing -> ready or
-	# failed) while a worker converts them. Members only: the subscription is
-	# models.status.<space>.>, one per space the caller belongs to, so another
-	# space's events never reach this connection. Optional ?space=<id> narrows
-	# it to one of those spaces; it can never widen it.
+def _space_event_stream(label, subject_format, event, shape):
+	# Server-sent events for the caller's own spaces. Members only: one
+	# subscription per space the caller belongs to (subject_format takes the
+	# space id), so another space's events never reach this connection.
+	# Optional ?space=<id> narrows it to one of those spaces; it can never
+	# widen it.
 	try:
 		groups, _via = resolve_search_auth(request.headers.get, cookies_get=request.cookies.get)
 	except JwtError as e:
-		_log_jwt_failure("GET /models/stream", str(e))
+		_log_jwt_failure(label, str(e))
 		return jsonify({"error": "unauthorized", "detail": str(e)}), 401
 	if not groups:
 		return jsonify({"error": "unauthorized"}), 401
@@ -183,10 +182,7 @@ def modelsStreamRoute():
 			return jsonify({"error": "forbidden"}), 403
 		spaces = [wanted]
 
-	def shape(wrapper):
-		return {"timestamp": wrapper.get("timestamp"), "model": wrapper.get("data")}
-
-	subs = [subscribe("models.status.{}.>".format(s), shape=shape) for s in spaces]
+	subs = [subscribe(subject_format.format(s), shape=shape) for s in spaces]
 
 	def gen():
 		try:
@@ -200,7 +196,7 @@ def modelsStreamRoute():
 					except queue.Empty:
 						continue
 					sent = True
-					yield "event: model\ndata: " + json.dumps(item, default=str) + "\n\n"
+					yield "event: " + event + "\ndata: " + json.dumps(item, default=str) + "\n\n"
 				if sent:
 					idle = 0.0
 					continue
@@ -222,6 +218,27 @@ def modelsStreamRoute():
 			"Connection": "keep-alive",
 		},
 	)
+
+@app.route("/models/stream", methods=['GET'])
+def modelsStreamRoute():
+	# Live status of the caller's own models (pending -> processing -> ready or
+	# failed) while a worker converts them.
+	return _space_event_stream(
+		"GET /models/stream", "models.status.{}.>", "model",
+		lambda wrapper: {"timestamp": wrapper.get("timestamp"), "model": wrapper.get("data")})
+
+@app.route("/annotations/stream", methods=['GET'])
+def annotationsStreamRoute():
+	# Tells open browsers that a measurement or note in their space was added,
+	# changed or removed, so they can fetch the list again from dw. The event
+	# carries only the id and what happened, never the annotation itself: dw
+	# stays the only place that hands out annotation data.
+	def shape(wrapper):
+		data = wrapper.get("data") or {}
+		return {"timestamp": wrapper.get("timestamp"),
+			"annotation": {"id": data.get("id"), "action": data.get("action")}}
+	return _space_event_stream(
+		"GET /annotations/stream", "annotations.changed.{}", "annotation", shape)
 
 @app.route("/models/<modelid>",methods = ['PATCH'])
 def modelPatchRoute(modelid):
