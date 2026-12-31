@@ -990,11 +990,7 @@ def getMapSpaceId(mapid):
 ####
 ## Models (mirror of maps: worker copies the file, then PATCH /models/<id>)
 ####
-_MODEL_ACTION_TO_STATUS = {
-    "makingModel": "processing",
-    "ready": "ready",
-    "error": "failed",
-}
+from model_fields import ACTION_TO_STATUS as _MODEL_ACTION_TO_STATUS, parse_model_update
 
 
 @pooled
@@ -1034,22 +1030,40 @@ def updateModelDataDb(jsonData, db="model"):
         sets.append("originfile = %s")
         params.append(origin)
 
+    # 3D fields (dw migration 035): format, kind, entry file, version,
+    # placement, footprint, error. Only the ones the worker sent are written.
+    columns, footprint, bad = parse_model_update(jsonData)
+    if bad:
+        print("ERROR updateModelDataDb bad fields: modelid={} fields={}".format(modelid, bad))
+        return {"error": "invalid payload", "missing": bad}
+    # A model that is ready has no error left over from an earlier try.
+    if status == "ready":
+        columns.setdefault("error", None)
+    for column, value in columns.items():
+        sets.append(column + " = %s")
+        params.append(value)
+    if footprint is not None:
+        sets.append("footprint = ST_GeomFromGeoJSON(%s)::geography")
+        params.append(footprint)
+
     params.append(modelid)
-    query = "UPDATE model SET " + ", ".join(sets) + " WHERE modelid = %s::uuid;"
+    query = ("UPDATE model SET " + ", ".join(sets)
+             + " WHERE modelid = %s::uuid RETURNING space_id::text;")
 
     cur = conn.cursor()
     try:
         cur.execute(query, params)
+        row = cur.fetchone()
     except Exception as e:
         conn.rollback()
         print("ERROR updateModelDataDb failed: modelid={} action={} err={}".format(modelid, action, e))
         raise
-    rowcount = cur.rowcount
     conn.commit()
-    if rowcount == 0:
+    if row is None:
         print("ERROR updateModelDataDb no row matched: modelid={} action={}".format(modelid, action))
         return {"error": "unknown modelid", "modelid": modelid}
-    return {"data": "saved", "modelid": modelid}
+
+    return {"data": "saved", "modelid": modelid, "status": status, "space_id": row[0]}
 
 
 @pooled
@@ -1058,7 +1072,9 @@ def getModelsDb(groups=None):
     query = (
         "SELECT *, "
         "TO_CHAR(created_at, 'YYYY-MM-DD') AS created_at, "
-        "TO_CHAR(updated_at, 'YYYY-MM-DD') AS updated_at "
+        "TO_CHAR(updated_at, 'YYYY-MM-DD') AS updated_at, "
+        # geography comes back as hex WKB; send GeoJSON instead.
+        "ST_AsGeoJSON(footprint)::json AS footprint "
         "FROM model WHERE " + vis_sql
     )
     cur = conn.cursor(cursor_factory=RealDictCursor)

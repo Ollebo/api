@@ -76,7 +76,21 @@ CREATE TABLE IF NOT EXISTS model (
     modelid     UUID UNIQUE,
     type        VARCHAR(50),
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- 3D fields, mirror of ../dw/db/migrations/035_model_3d.sql
+    source_format VARCHAR(20),
+    kind          VARCHAR(20) CHECK (kind IN ('glb', 'tileset')),
+    entry_file    VARCHAR(500),
+    version       INT,
+    origin_lon    DOUBLE PRECISION,
+    origin_lat    DOUBLE PRECISION,
+    origin_height DOUBLE PRECISION,
+    heading       DOUBLE PRECISION,
+    scale         DOUBLE PRECISION,
+    source_crs    VARCHAR(100),
+    height_ref    VARCHAR(50),
+    footprint     GEOGRAPHY (POLYGON, 4326),
+    error         TEXT
 );
 
 -- `key` is the mission's write/lookup secret; `is_public` drives read

@@ -65,12 +65,15 @@ def start_bridge():
         _started = True
 
 
-def subscribe(subject):
+def subscribe(subject, shape=None):
     """Subscribe to live events on a single NATS subject.
 
     `subject` scopes the stream server-side (e.g. events.public.<id> or
     events.private.<space_id>.<id>), so no client-side filtering is needed —
     authorization for the subject is decided by the caller before subscribing.
+
+    `shape(wrapper)` builds the queued item from the decoded NATS message; the
+    default is the mission event shape below.
 
     Returns (queue.Queue, cancel_fn). Items pushed to the queue are dicts of
     shape {"timestamp": str, "payload": dict}. cancel_fn unsubscribes; safe to
@@ -86,7 +89,7 @@ def subscribe(subject):
             wrapper = json.loads(msg.data.decode("utf-8"))
             inner = wrapper.get("data", {}) or {}
             try:
-                q.put_nowait({
+                q.put_nowait(shape(wrapper) if shape else {
                     "timestamp": wrapper.get("timestamp"),
                     "mission_id": inner.get("mission_id"),
                     "payload": inner.get("payload"),
